@@ -5,7 +5,21 @@ dataset:
     metadata: SpanishAD/dataframes/metadata.csv
     manual_aligns: SpanishAD/dataframes/aligns/manual_patient.pkl
     base_audio_path: SpanishAD/audios/
-    apply_enhance: true
+
+############ ENHANCEMENT CONFIGURATION ############
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
 
 ############ ALIGNERS CONFIGURATION ############
 aligners:
@@ -32,23 +46,25 @@ features:
         norm: slaney
       concatenate_segments: true
       segmenter:
-        size: 30 # seconds
-        overlap: 20 # seconds
+        size: 30
+        overlap: 20
 
 ############ MODEL CONFIGURATION ############
-model:
-  name: AcousticCNNClassifier
-  n_jobs: 2
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  projection_dim: 128
-  early_stopping: 
-    patience: 10
-    metric: loss
-  
-  bootstrapping:
-    n_bootstraps: 1000
-    stratify: true
+models:
+  - name: AcousticCNNClassifier
+    n_jobs: 2
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    projection_dim: 128
+    masked_batch_norm: true
+    masked_mean_pooling: true
+    early_stopping: 
+      patience: 10
+      metric: loss
+      min_epochs: 5
+    bootstrapping:
+      n_bootstraps: 1000
+      stratify: true

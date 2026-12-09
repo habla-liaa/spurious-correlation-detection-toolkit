@@ -54,7 +54,8 @@ def export_alignments(alignment_dir, aligns, output_path):
     
     log("=" * 60, newline=True)
     log("Export completed!")
-    log(f"  {export_dir}")
+    log(f"Exported {total_samples} audio file(s) to:", indent=2)
+    log(f"{export_dir}", indent=4)
     
     return True
 
@@ -118,14 +119,16 @@ def find_or_generate_alignments(config):
     all_aligns_in_config = []
     
     config = {k: config[k] for k in config if k in ['experiment_output_dir', 'dataset', 'aligners']}
-    dataset_output_dir, subset_names = load_dataset(config)
+    subsets = load_dataset(config)
     
-    for subset_name in subset_names:
+    for subset_output_dir, subset_name in subsets:
         log(f"SUBSET: {subset_name}", indent=2)
-        subset_output_dir = dataset_output_dir / f'subset-{subset_name}'
         for aligner_cfg in config["aligners"]:
-            aligns_dirs = load_or_create_alignments(subset_output_dir, aligner_cfg['name'], aligner_cfg.get('params', {}), indent=4)            
-            aligns_dirs = [align_dir for align_dir in aligns_dirs if 'non_speech' in align_dir.name]
+            aligner_params = aligner_cfg.get('params', {}).copy()
+            aligner_params['experiment_output_dir'] = str(subset_output_dir)
+            aligner_params['subset'] = subset_name
+            aligns_dirs = load_or_create_alignments(subset_output_dir, aligner_cfg['name'], aligner_params, indent=4)
+            aligns_dirs = [align_dir for align_dir in aligns_dirs if 'non_speech' in str(align_dir)]
             all_aligns_in_config.extend(aligns_dirs)
     
     return all_aligns_in_config

@@ -15,8 +15,9 @@ speechbrain>=0.5.16,<1.0
 pyannote.audio>=3.0,<4.0
 pydub>=0.25,<1.0
 deepfilternet>=0.5,<1.0
+noisereduce>=3.0,<4.0
 
-# Enhancer pipeline helper (requires system ffmpeg installed)
+# Loudness normalization of the enhancement (requires system ffmpeg installed)
 ffmpeg-normalize>=1.28,<2.0
 
 # Notebook / visualization

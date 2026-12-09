@@ -1,6 +1,7 @@
 import glob
 import joblib
 import os
+import re
 import torch
 import torchaudio
 import pandas as pd
@@ -73,10 +74,15 @@ def save_pickle(data, experiment_path, filename=None):
 
 
 def resolve_audio_path(original_audio_path, dataset_root):
-    candidate_paths = glob.glob(f"{dataset_root}/**/*{Path(original_audio_path).stem}*", recursive=True)
+    stem = Path(original_audio_path).stem
+    # whole-name match: '0_cookie-jar' must not match '40_cookie-jar'
+    whole_name = re.compile(rf'(^|[^0-9A-Za-z]){re.escape(stem)}([^0-9A-Za-z]|$)')
+    candidate_paths = [path for path in glob.glob(f"{dataset_root}/**/*{glob.escape(stem)}*", recursive=True)
+                       if whole_name.search(Path(path).name)]
     if not candidate_paths:
-        from IPython import embed; embed()  # DEBUG
         raise FileNotFoundError(f"Audio file {original_audio_path} not found under {dataset_root}")
+    if len(candidate_paths) > 1:
+        raise ValueError(f"More than one audio file for {original_audio_path} under {dataset_root}: {candidate_paths}")
     return candidate_paths[0]
     
 

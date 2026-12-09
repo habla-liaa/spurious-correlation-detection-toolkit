@@ -3,8 +3,8 @@ set -euo pipefail
 
 mapfile -t configs < <(
     find configs -type f -name '*.yaml' \
-        ! -path 'configs/*/lists/*' \   
-        ! -name 'templates/base-*.yaml' \
+        ! -path 'configs/*/lists/*' \
+        ! -path 'configs/templates/*' \
         | sort
 )
 

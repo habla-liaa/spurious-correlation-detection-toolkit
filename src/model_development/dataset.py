@@ -9,9 +9,17 @@ class SpuriousCorrelationDataset(Dataset):
         self.group_column_name = params['group_column']
         
         self.ids = dataset.loc[sampler].index.to_numpy()
-        self.embeddings = dataset.loc[sampler, 'features'].to_numpy()
-        self.labels = dataset.loc[sampler, 'condition'].to_numpy()
+        self.embeddings = dataset.loc[sampler, 'features'].to_numpy().copy()
 
+        predict_column = params.get('predict_column', 'condition')
+        self.labels = dataset.loc[sampler, predict_column].to_numpy()
+        if params['task_type'] == 'classifier':
+            self.labels = self.labels.astype(np.int64)
+        elif params['task_type'] == 'regression':
+            self.labels = self.labels.astype(np.float32)
+        else:
+            raise ValueError(f"Could not determine model type from model_name={params['name']}. Expected the name to contain either 'Classifier' or 'Regression'.") 
+        
         if dataset.index.name == self.group_column_name:
             self.group_column = dataset.loc[sampler].index.to_numpy()
         else: 
@@ -32,7 +40,6 @@ class SpuriousCorrelationDataset(Dataset):
         self.wrap_last = params.get("wrap_last", False) if status == 'train' else False
         if self.wrap_last and self.batch_size > len(self.ids) * 2:
             raise ValueError("When using wrap_last, the batch size cannot be larger than twice the dataset size.")
-
 
         if self.drop_last and self.wrap_last:
             raise ValueError("Choose either drop_last or wrap_last, not both.")
@@ -60,33 +67,32 @@ class SpuriousCorrelationDataset(Dataset):
                 idxs = np.concatenate([np.arange(start, n), np.arange(0, overflow)])
             else:
                 idxs = np.arange(start, n)
-        
+                
         batch_ids = self.ids[idxs]
         batch_features = self.embeddings[idxs]
         batch_labels = self.labels[idxs]
         batch_groups = self.group_column[idxs]
-        
+        batch_lengths = np.array([x.shape[0] for x in batch_features])
+
         try:
             X = np.stack(batch_features, axis=0)
-        except ValueError:                
-            max_len = max([x.shape[0] for x in batch_features]) 
+        except ValueError:
+            max_len = max([x.shape[0] for x in batch_features])
             feature_dim = batch_features[0].shape[1]
             padded_X = np.zeros((len(batch_features), max_len, feature_dim))
             for i, sample in enumerate(batch_features):
                 length = sample.shape[0]
                 padded_X[i, :length, :] = sample
             X = padded_X
-            
+
         X = np.transpose(X, (0, 2, 1))
-            
         return {'features': torch.from_numpy(X).float().to(self.device),
                 'labels': torch.from_numpy(batch_labels).to(self.device),
-                'ids': batch_ids, 
+                'lengths': torch.from_numpy(batch_lengths).long().to(self.device),
+                'ids': batch_ids,
                 'groups': batch_groups}
     
     def apply_global_normalization(self, normalization_stats):      
-        log(" --> Applying global normalization to the dataset", indent=8)
-
         if normalization_stats is None:
             all_features = np.vstack(self.embeddings)
             self.mean_norm = np.mean(all_features, axis=0).astype(np.float32)
@@ -98,7 +104,7 @@ class SpuriousCorrelationDataset(Dataset):
         self.std_norm = np.where(np.abs(self.std_norm) < 1e-8, 1.0, self.std_norm).astype(np.float32)
 
         for i in range(len(self.embeddings)):
-            self.embeddings[i] = ((self.embeddings[i] - self.mean_norm) / self.std_norm).astype(np.float32, copy=False)
+            self.embeddings[i] = ((self.embeddings[i] - self.mean_norm) / self.std_norm).astype(np.float32)
         
     def global_normalization_values(self):
         return self.mean_norm.tolist(), self.std_norm.tolist()

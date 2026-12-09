@@ -22,7 +22,8 @@ def get_name(**kwargs):
 
 
 def get_alignments(metadata, params):
-    aligns = load_pickle(Path(params['experiment_output_dir'], 'manual-aligns') / f'{params["filename"]}.pkl', cache=True)
+    basepath = Path(params['experiment_output_dir']).parents[1]
+    aligns = load_pickle(basepath / f'manual-aligns/{params["filename"]}.pkl', cache=True)
     
     if aligns is not None:
         if {'sample_id', 'start', 'end'}.issubset(aligns.columns):

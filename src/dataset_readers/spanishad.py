@@ -3,7 +3,6 @@ from pathlib import Path
 import pandas as pd
 
 from src.utils import log, save_pickle, load_samples_to_filter
-from src.dataset_readers.enhancer import generate_enhanced_audios, generate_enhanced_metadata
 
 
 def balance_dataset(dataset_params, metadata):
@@ -43,12 +42,6 @@ def read_dataset(output_path, params):
     save_pickle(metadata, output_path / 'subset-original', 'metadata')
     
     subsets = ['original']
-    #### Denoised audios ################################################################################### 
-    if params.get('apply_enhance'):        
-        generate_enhanced_audios(output_path, metadata.file.unique())
-        subsets.extend(generate_enhanced_metadata(output_path, subsets))        
-    ########################################################################################################
-         
     ########### Load and save manual aligns for the whole dataset (will be used for all subsets) ###########
     if params.get('manual_aligns'):
         aligns = pd.read_pickle(params['manual_aligns'])

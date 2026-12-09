@@ -10,14 +10,14 @@ def get_name(**kwargs):
     
     if not kwargs.get('postprocess'):
         if kwargs.get('audio_path'):
-            name += f"-dataset_{Path(kwargs.get('audio_path')).name}" 
+            name += f"-dataset_{kwargs.get('audio_name') or Path(kwargs.get('audio_path')).name}"
     
     return name
 
 
 def get_alignments(metadata, params):
     all_speech_segment = []
-    model, utils = torch.hub.load(repo_or_dir='snakers4/silero-vad', model='silero_vad', force_reload=True, onnx=False)
+    model, utils = torch.hub.load(repo_or_dir='snakers4/silero-vad', model='silero_vad', onnx=False)
                 
     (get_speech_timestamps, _, read_audio, _, _) = utils
     
@@ -46,7 +46,7 @@ def get_alignments(metadata, params):
             
             if len(speech_windows_df) == 0:
                 if not has_limits:
-                    log('WARNING:: Audio without any speech: ', vad_audio_path)
+                    log(f'WARNING:: Audio without any speech: {vad_audio_path}')
             else:
                 speech_windows_df['start'] = speech_windows_df['start'] / sample_rate + segment.get('start', 0)
                 speech_windows_df['end'] = speech_windows_df['end'] / sample_rate + segment.get('start', 0)
@@ -55,6 +55,9 @@ def get_alignments(metadata, params):
                 all_speech_segment.append(speech_windows_df)
     
     if len(all_speech_segment) == 0:
+        if params.get('postprocess'):
+            return pd.DataFrame({'start': pd.Series(dtype=float), 'end': pd.Series(dtype=float),
+                                 'file': pd.Series(dtype=object), 'sample_id': pd.Series(dtype=object)})
         raise ValueError("WARNING:: No speech segments detected in any audio file using Silero VAD.")
         
     return pd.concat(all_speech_segment, ignore_index=True)

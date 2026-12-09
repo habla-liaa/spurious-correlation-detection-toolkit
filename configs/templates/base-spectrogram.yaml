@@ -12,7 +12,21 @@ dataset:
       # metadata: path/to/metadata.csv
       # manual_aligns: path/to/manual_alignments.pkl
     samples_to_filter: ""
-    apply_enhance: true
+
+############ ENHANCEMENT CONFIGURATION ############
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
 
 ############ ALIGNERS CONFIGURATION ############
 aligners:
@@ -49,18 +63,21 @@ features:
         overlap: 4
 
 ############# MODEL CONFIGURATION ############
-model:
-  name: AcousticCNNClassifier
-  n_jobs: 4
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  projection_dim: 128
-  early_stopping:
-    patience: 5
-    metric: loss
-  bootstrapping:
-    n_bootstraps: 1000
-    stratify: true
+models:
+  - name: AcousticCNNClassifier
+    n_jobs: 4
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    projection_dim: 128
+    masked_batch_norm: true
+    masked_mean_pooling: true
+    early_stopping:
+      patience: 5
+      metric: loss
+      min_epochs: 5
+    bootstrapping:
+      n_bootstraps: 1000
+      stratify: true

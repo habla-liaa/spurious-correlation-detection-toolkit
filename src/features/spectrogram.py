@@ -40,9 +40,10 @@ def get_embeddings(alignment_df, params):
         power=params.get("power", 2.0),
     )
     
-    for (audio_file, sample_id), segments in tqdm.tqdm(alignment_df.groupby(['file', 'sample_id']), 
+    min_samples = params.get('n_fft', 2048)
+    for (audio_file, sample_id), segments in tqdm.tqdm(alignment_df.groupby(['file', 'sample_id']),
                                                        total=len(alignment_df.file.unique())):
-        
+
         sample_rate = 16000
         audio_signal = load_audio(audio_file, sample_rate=sample_rate, torch_format=True)
 
@@ -51,36 +52,46 @@ def get_embeddings(alignment_df, params):
             for segment in segments.itertuples(index=False):
                 start_sample = int(round(segment.start * sample_rate))
                 end_sample = int(round(segment.end * sample_rate))
+                if end_sample - start_sample < min_samples:
+                    continue
                 concatenated_signal.append(audio_signal[:, start_sample:end_sample])
+            if not concatenated_signal:
+                continue
             audio_signal = torch.cat(concatenated_signal, dim=1)
             spectrogram_res = get_spectrogram_torch(audio_signal, extractor)
             features.append({'file': audio_file, 'sample_id': sample_id, 'features': spectrogram_res})
-        
+
         elif params.get('concatenate_segments'):
             segments_res = []
-            for segment in segments.itertuples(index=False):       
+            for segment in segments.itertuples(index=False):
                 start_sample = int(round(segment.start * sample_rate))
                 end_sample = int(round(segment.end * sample_rate))
+                if end_sample - start_sample < min_samples:
+                    continue
                 spectrogram_res = get_spectrogram_torch(audio_signal[:, start_sample:end_sample], extractor)
                 if spectrogram_res is not None:
                     segments_res.append(spectrogram_res)
+            if not segments_res:
+                continue
             segments_res = np.concatenate(segments_res)
             features.append({
-                'file': audio_file, 'sample_id': 
+                'file': audio_file, 'sample_id':
                 sample_id, 'features': segments_res
             })
-        
+
         else:
-            for segment in segments.itertuples(index=False):      
+            for segment in segments.itertuples(index=False):
                 start_sample = int(round(segment.start * sample_rate))
                 end_sample = int(round(segment.end * sample_rate))
+                if end_sample - start_sample < min_samples:
+                    continue
                 segment_audio_signal = audio_signal[:, start_sample:end_sample]
                 spectrogram_res = get_spectrogram_torch(segment_audio_signal, extractor)
 
                 if spectrogram_res is None: continue
                 features.append({
                     'file': audio_file, 'sample_id': sample_id,
-                    'features': spectrogram_res 
+                    'features': spectrogram_res
                 })
 
     features_df = pd.DataFrame(features)
