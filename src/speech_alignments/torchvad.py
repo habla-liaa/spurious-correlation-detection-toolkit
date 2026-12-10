@@ -34,7 +34,7 @@ def get_alignments(metadata, params):
 
         for _, segment in audio_segments.iterrows():
             if segment['end'] - segment['start'] < 0.5:
-                continue  # Skip segments shorter than 0.5 seconds
+                continue
             
             start_sample = int(float(segment['start']) * audio_sr)
             end_sample = int(float(segment['end']) * audio_sr)
@@ -53,9 +53,12 @@ def get_alignments(metadata, params):
             if waveform_end_clip.size(1) != waveform.size(1): 
                 end_sample = end_sample - (waveform_reversed.size(1) - waveform_end_clip.size(1))
 
-            if waveform_front_clip.size(1) < waveform.size(1): 
+            if waveform_front_clip.size(1) < waveform.size(1):
                 start_sample = start_sample + (waveform.size(1) - waveform_front_clip.size(1))
-            
+
+            if end_sample <= start_sample:
+                continue
+
             speech_windows_df.append({
                 'start': start_sample / sample_rate,
                 'end': end_sample / sample_rate,

@@ -1,6 +1,14 @@
 import re
+import sys
+from pathlib import Path
 
+import numpy as np
+import pandas as pd
 from collections import defaultdict
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # repository root -> src
+from src.splits import create_splits
+from src.model_development.bootstrapping import bootstrap_predictions
 
 
 def read_config_from_path(path, base_path):
@@ -12,6 +20,8 @@ def read_config_from_path(path, base_path):
         parts = text.split('-', 1)
         config_key = parts[0]
         config_value = parts[1] if len(parts) > 1 else ''
+        if config_value == '':
+            config_value = True
         parsed[config_key] = config_value
     return parsed
 
@@ -74,3 +84,33 @@ def compute_short_name(process_name, common_tokens):
     short_tokens = [token for token in tokens if token not in common_tokens]
     short_name = '-'.join(short_tokens) if short_tokens else ''
     return short_name
+
+
+def cross_validate(samples, feature_columns, build_model, splits_params):
+    """Cross-validates an sklearn model (build_model(seed)) with the same splits and seeds as the pipeline."""
+    group_column = splits_params['group_column']
+    indexed_samples = samples.set_index('sample_id')
+    predictions, models = [], []
+    for seed, repetition_splits in enumerate(create_splits(samples, splits_params)):
+        for fold, (train_ids, val_ids, test_ids) in enumerate(repetition_splits):
+            train, test = indexed_samples.loc[train_ids + val_ids], indexed_samples.loc[test_ids]
+            model = build_model(seed * 1000 + fold).fit(train[feature_columns].to_numpy(), train['condition'].to_numpy())
+            predictions.append(pd.DataFrame({
+                'seed': seed, 'fold': fold, 'sample_id': test_ids, 'group': test[group_column].to_numpy(),
+                'condition': test['condition'].to_numpy(),
+                'probability': model.predict_proba(test[feature_columns].to_numpy())[:, 1],
+            }))
+            models.append({'seed': seed, 'fold': fold, 'model': model})
+    return pd.concat(predictions, ignore_index=True), pd.DataFrame(models)
+
+
+def bootstrap_metrics(predictions, bootstrapping_params):
+    """Bootstrapped metrics of cross_validate's predictions, computed as in the pipeline."""
+    results = []
+    for seed, seed_predictions in predictions.groupby('seed'):
+        probabilities = seed_predictions['probability'].to_numpy()
+        results.extend(bootstrap_predictions(seed, seed_predictions['condition'].to_numpy(),
+                                             np.column_stack([1 - probabilities, probabilities]),
+                                             seed_predictions['group'].to_numpy(), bootstrapping_params,
+                                             is_classification_task=True))
+    return pd.DataFrame(results)

@@ -22,7 +22,7 @@ def get_target_sample_rate(vad_model):
 		if isinstance(hparams, dict) and hparams.get('sample_rate'):
 			return int(hparams['sample_rate'])
 
-		if not getattr(hparams, 'sample_rate'):
+		if getattr(hparams, 'sample_rate'):
 			return int(hparams.sample_rate)
 
 	return 16000
@@ -54,7 +54,7 @@ def get_alignments(metadata, params):
 			if has_limits:
 				for _, segment in audio_segments.iterrows():
 					if segment['end'] - segment['start'] < 0.5:
-						continue  # Skip segments shorter than 0.5 seconds
+						continue
 					start_sample = int(float(segment['start']) * target_sample_rate)
 					end_sample = int(float(segment['end']) * target_sample_rate)
 					segment_waveform = full_waveform[:, start_sample:end_sample]
@@ -76,7 +76,7 @@ def get_alignments(metadata, params):
 				boundaries_df['file'] = file
 				all_speech_segments.append(boundaries_df)
 	finally:
-		Path('temporal_waveform.wav').unlink(missing_ok=True)  # Clean up the temporary file
+		Path('temporal_waveform.wav').unlink(missing_ok=True)
 	
 	if len(all_speech_segments) == 0:
 		raise ValueError("No speech segments were detected in the provided audio files using the SpeechBrain VAD model.")

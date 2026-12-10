@@ -1,5 +1,5 @@
 experiment_output_dir: experiment-output/
-keep_segments_that_contain: "non_speech"       #  [non-speech|speech] segments. Keep empty to use all alignments.
+keep_segments_that_contain: "non_speech"   # speech | non_speech; leave unset to use all alignments
 cache: false
 
 ########## OPTIONAL DATASET CONFIGURATION ##########
@@ -13,7 +13,21 @@ dataset:
       # metadata: path/to/metadata.csv
       # manual_aligns: path/to/manual_alignments.pkl
     samples_to_filter: ""
-    apply_enhance: true
+
+############ ENHANCEMENT CONFIGURATION ############
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
 
 ############ ALIGNERS CONFIGURATION ############
 aligners:
@@ -38,19 +52,20 @@ features:
       concatenate_segments: false
 
 ############# MODEL CONFIGURATION ############
-model:
-  name: Wav2Vec2Classifier
-  n_jobs: 2
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  num_layers: 13
-  projection_dim: 128
-  early_stopping:
-    patience: 5
-    metric: loss
-  bootstrapping:
-    n_bootstraps: 1000
-    stratify: true
+models:
+  - name: Wav2Vec2Classifier
+    n_jobs: 2
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    num_layers: 13
+    projection_dim: 128
+    early_stopping:
+      patience: 5
+      metric: loss
+      min_epochs: 5
+    bootstrapping:
+      n_bootstraps: 1000
+      stratify: true

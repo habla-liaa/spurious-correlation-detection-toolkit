@@ -5,7 +5,21 @@ dataset:
     metadata: 
     manual_aligns: 
     base_audio_path: 
-    apply_enhance: true
+
+############ ENHANCEMENT CONFIGURATION ############
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
 
 aligners:
   - name: full

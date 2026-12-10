@@ -28,6 +28,9 @@ def get_name(**kwargs):
     elif kwargs.get('concatenate_segments'):
         name += "-concatSegs"
     
+    if kwargs.get('ignore_c0'):
+        name += "-ignoreC0"
+    
     if kwargs.get('segmenter'):
         name += f"-segSize_{kwargs['segmenter']['size']}-segOverlap_{kwargs['segmenter'].get('overlap', 0)}"
     name += f"-n_mfcc_{kwargs.get('n_mfcc', 20)}"
@@ -37,39 +40,44 @@ def get_name(**kwargs):
 
 
 
+def extract_segment_mfccs(audio_signal, segments, extractor, params, min_samples, audio_file, sample_rate):
+    total_len = audio_signal.shape[1]
+    for segment in segments.itertuples(index=False):
+        start_sample = max(0, int(round(segment.start * sample_rate)))
+        end_sample = min(total_len, int(round(segment.end * sample_rate)))
+        if end_sample - start_sample < min_samples:
+            continue
+        try:
+            mfcc_res = get_mfcc_torch(audio_signal[:, start_sample:end_sample], extractor)
+            if params.get('ignore_c0'):
+                mfcc_res = mfcc_res[:, 1:]
+        except Exception as exc:
+            raise RuntimeError(f"Error processing segment {segment} of file {audio_file}: {exc}") from exc
+        if mfcc_res is not None:
+            yield mfcc_res
+
+
 def get_embeddings(alignment_df, params):
     features = []
     alignment_df = alignment_df.reset_index(drop=True)
     extractor = instanciate_mfcc(params)
-    for (audio_file, sample_id), segments in tqdm.tqdm(alignment_df.groupby(['file', 'sample_id']), 
+    min_samples = params.get('melkwargs', {}).get('n_fft', 400)
+    for (audio_file, sample_id), segments in tqdm.tqdm(alignment_df.groupby(['file', 'sample_id']),
                                                        total=len(alignment_df.file.unique())):
-        
+
         sample_rate = 16000
         audio_signal = load_audio(audio_file, sample_rate=sample_rate, torch_format=True)
-        if params.get('concatenate_segments'):
-            segments_res = []
-            for segment in segments.itertuples(index=False):            
-                start_sample = int(round(segment.start * sample_rate))
-                end_sample = int(round(segment.end * sample_rate))
-                mfcc_res = get_mfcc_torch(audio_signal[:, start_sample:end_sample], extractor)
-                if mfcc_res is not None:
-                    segments_res.append(mfcc_res)
-            segments_res = np.concatenate(segments_res)
-            features.append({'file': audio_file, 'sample_id': sample_id, 'features': segments_res})
-        
-        else:
-            for segment in segments.itertuples(index=False):            
-                start_sample = int(round(segment.start * sample_rate))
-                end_sample = int(round(segment.end * sample_rate))
-                segment_audio_signal = audio_signal[:, start_sample:end_sample]
-                mfcc_res = get_mfcc_torch(segment_audio_signal, extractor)
+        segments_res = list(extract_segment_mfccs(audio_signal, segments, extractor, params, min_samples,
+                                                  audio_file, sample_rate))
+        if not segments_res:
+            continue
 
-                if mfcc_res is None: continue
-                features.append({
-                    'file': audio_file, 'sample_id': sample_id,
-                    'features': mfcc_res 
-                })
-        
+        if params.get('concatenate_segments'):
+            features.append({'file': audio_file, 'sample_id': sample_id, 'features': np.concatenate(segments_res)})
+        else:
+            for mfcc_res in segments_res:
+                features.append({'file': audio_file, 'sample_id': sample_id, 'features': mfcc_res})
+
     features_df = pd.DataFrame(features)
     if params.get('segmenter'):
         stride, frames = calculate_segmenter_params(params['segmenter'], 

@@ -2,7 +2,6 @@ import glob
 from pathlib import Path
 import pandas as pd
 
-from src.dataset_readers.enhancer import generate_enhanced_audios, generate_enhanced_metadata
 from src.utils import log, save_pickle, load_samples_to_filter
 
 
@@ -57,18 +56,12 @@ def read_dataset(output_path, params):
     list_to_return = []
     #### Original audios ################################################################################### 
     if params.get('original_audio_path'):
-        data = read_audios_and_metadata(params['original_audio_path'], samples_to_ignore, output_path / 'subset-original')
+        read_audios_and_metadata(params['original_audio_path'], samples_to_ignore, output_path / 'subset-original')
         list_to_return.append('original')
     #### Challenge audios ##################################################################################
     if params.get('challenge_audio_path'):
         read_audios_and_metadata(params['challenge_audio_path'], samples_to_ignore, output_path / 'subset-challenge')
         list_to_return.append('challenge')
-    
-    #### Enhanced audios ################################################################################### 
-    if params.get('original_audio_path') and params.get('apply_enhance'):        
-        generate_enhanced_audios(output_path, data.file.unique())
-        list_to_return.extend(generate_enhanced_metadata(output_path, ['original'])) 
-    ########################################################################################################
 
     #### Load and save manual aligns for the whole dataset (will be used for all subsets) ##################
     if params.get('manual_aligns_path'):

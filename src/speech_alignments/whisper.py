@@ -72,7 +72,7 @@ def get_alignments(metadata, params):
                 chunk_start_sec = 0.0
                 segment_waveform = full_waveform
 
-            if len(segment_waveform) < sample_rate * 0.1: # seconds
+            if len(segment_waveform) < sample_rate * 0.1:
                 continue
 
             result = whisper_model.transcribe(

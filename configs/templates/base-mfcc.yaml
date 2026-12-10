@@ -1,5 +1,5 @@
 experiment_output_dir: experiment-output/
-keep_segments_that_contain: "speech"       #  [non-speech|speech] segments. Keep empty to use all alignments.
+keep_segments_that_contain: "speech"   # speech | non_speech; leave unset to use all alignments
 cache: false
 
 ########## OPTIONAL DATASET CONFIGURATION ##########
@@ -13,7 +13,21 @@ dataset:
       # metadata: path/to/metadata.csv
       # manual_aligns: path/to/manual_alignments.pkl
     samples_to_filter: ""
-    apply_enhance: true
+
+############ ENHANCEMENT CONFIGURATION ############
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
 
 ############ ALIGNERS CONFIGURATION ############
 aligners:
@@ -21,11 +35,16 @@ aligners:
     params:
       # audio_path: path/to/audio/files/
       # samples_to_ignore: path/to/samples_to_ignore.csv
+      # audio_name: original
+      # non_speech_min_duration: 0.5
+      # non_speech_trim: 0.2
       clip:
-        type: 'fixed'
-        keep_from: 'start'
+        type: 'fixed'       # fixed | mean | median | quantile | min
+        keep_from: 'start'  # start | random
         value: 30
-    
+        # seed: 0
+        # drop_shorter: true
+
   - name: full
 
 ############ SPLITS CONFIGURATION ############
@@ -51,20 +70,26 @@ features:
       segmenter:
         size: 30
         overlap: 20
+      # min_duration: 0.05
+      # ignore_c0: true
+      # length_only: true
 
 ############# MODEL CONFIGURATION ############
-model:
-  name: AcousticCNNClassifier
-  n_jobs: 4
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  projection_dim: 128
-  early_stopping:
-    patience: 5
-    metric: loss
-  bootstrapping:
-    n_bootstraps: 1000
-    stratify: true
+models:
+  - name: AcousticCNNClassifier
+    n_jobs: 4
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    projection_dim: 128
+    masked_batch_norm: true
+    masked_mean_pooling: true
+    early_stopping:
+      patience: 5
+      metric: loss
+      min_epochs: 5
+    bootstrapping:
+      n_bootstraps: 1000
+      stratify: true

@@ -1,29 +1,7 @@
 import torch
 import pandas as pd
 from src.model_development import architectures as model_module
-from sklearn.metrics import roc_auc_score
-
-
-def evaluate_loss(model, data_loader, loss_criterion):
-    model.eval()
-    total_loss = 0.0
-    num_batches = 0
-    labels_list = []
-    predicts_list = []
-    with torch.no_grad():
-        for data in data_loader:
-            labels = data['labels'].long()
-            outputs = model(data['features'])
-            loss = loss_criterion(outputs, labels)
-
-            total_loss += loss.item()
-            num_batches += 1
-            labels_list.extend(labels.cpu().numpy())
-            predicts_list.extend(outputs[:, 1].cpu().numpy())
-
-    auc = roc_auc_score(labels_list, predicts_list)
-    model.train()
-    return total_loss / max(num_batches, 1), auc
+from src.model_development.evaluate import evaluate_loss
 
 
 def get_early_stopping_name(**kwargs):
@@ -44,8 +22,15 @@ def train(train_loader, val_loader, in_channels, amount_classes, model_params, i
     model_params['num_classes'] = amount_classes
     model = model_class(**model_params)
     model.to(model_params['model_device'])
+
+    is_classification_task = model_params.get('task_type', 'classifier') == 'classifier'
+    if is_classification_task:
+        loss_criterion = torch.nn.CrossEntropyLoss()
+        default_metric_name = 'auc'
+    else:
+        loss_criterion = torch.nn.MSELoss()
+        default_metric_name = 'r2'
     
-    loss_criterion = torch.nn.CrossEntropyLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=model_params.get('learning_rate', 0.0001))
     loss_tracker = []
     model.train()
@@ -54,25 +39,23 @@ def train(train_loader, val_loader, in_channels, amount_classes, model_params, i
     if early_stopping:
         early_params = {} if isinstance(model_params['early_stopping'], bool) else model_params['early_stopping']
         patience = early_params.get('patience', None)
-        metric = early_params.get('metric', 'loss')
-        if metric not in ['loss', 'auc']:
-            raise ValueError(f"Invalid early stopping metric: {metric}. Must be 'loss' or 'auc'.")
+        metric_name = early_params.get('metric', 'loss')
+        if metric_name not in ['loss', 'auc']:
+            raise ValueError(f"Invalid early stopping metric: {metric_name}. Must be 'loss' or 'auc'.")
         min_epochs = early_params.get('min_epochs', 1)
-        prev_loss, prev_auc = evaluate_loss(model, val_loader, loss_criterion)
-        loss_tracker.append({'split': 'val', 'epoch': 0, 'loss': prev_loss, 'auc': prev_auc})
-        counter, prev_stat = 0, None
-        best_metric_value, best_epoch = prev_loss if metric == 'loss' else prev_auc, 1
-    else: 
-        best_epoch = None
+        initial_loss, initial_metric_value = evaluate_loss(model, val_loader, loss_criterion, is_classification_task)
+        loss_tracker.append({'split': 'val', 'epoch': 0, 'loss': initial_loss, default_metric_name: initial_metric_value})
+        counter, best_metric_value = 0, None
+    best_epoch = None
 
     for epoch in range(model_params['epochs']): 
         epoch_loss = 0.0
         num_batches = 0
         for _, data in enumerate(train_loader):
             optimizer.zero_grad()
-            
-            labels = data['labels'].long()
-            outputs = model(data['features'])
+
+            labels = data['labels'].long() if is_classification_task else data['labels'].float().unsqueeze(1)
+            outputs = model(data['features'], data['lengths'])
 
             loss = loss_criterion(outputs, labels)
             loss.backward()
@@ -84,28 +67,20 @@ def train(train_loader, val_loader, in_channels, amount_classes, model_params, i
         loss_tracker.append({'split': 'train', 'epoch': epoch+1, 'loss': train_loss})
     
         if early_stopping:
-            val_loss, val_auc = evaluate_loss(model, val_loader, loss_criterion)
-            loss_tracker.append({'split': 'val', 'epoch': epoch+1, 'loss': val_loss, 'auc': val_auc})
+            val_loss, val_metric_value = evaluate_loss(model, val_loader, loss_criterion, is_classification_task)
+            loss_tracker.append({'split': 'val', 'epoch': epoch+1, 'loss': val_loss, default_metric_name: val_metric_value})
             
-            if epoch+1 >= min_epochs:
-                if patience:
-                    if patience == counter + 1 and ((metric == 'loss' and val_loss >= best_metric_value) or 
-                                                    (metric == 'auc' and val_auc <= best_metric_value)):
-                        break
-                    
-                    elif metric == 'loss' and val_loss < best_metric_value:
-                        best_metric_value = val_loss
-                        best_epoch = epoch+1
-                        counter = 0
-                    elif metric == 'auc' and val_auc > best_metric_value:
-                        best_metric_value = val_auc
-                        best_epoch = epoch+1
-                        counter = 0
-                    else:
-                        counter += 1
-
-                elif (metric == 'loss' and val_loss > prev_stat[0]) or (metric == 'auc' and val_auc < prev_stat[1]):
-                    best_epoch = prev_stat[2]
+            if epoch + 1 < min_epochs:
+                continue
+            current_value = val_loss if metric_name == 'loss' else val_metric_value
+            improved = best_metric_value is None or (current_value < best_metric_value if metric_name == 'loss' else current_value > best_metric_value)
+            if improved:
+                best_metric_value, best_epoch, counter = current_value, epoch + 1, 0
+            else:
+                counter += 1
+                if not patience or counter >= patience:
                     break
-            prev_stat = (val_loss, val_auc, epoch+1)
+
+    if early_stopping and best_epoch is None:
+        best_epoch = epoch + 1
     return model, pd.DataFrame(loss_tracker), best_epoch

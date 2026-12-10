@@ -23,6 +23,15 @@ def clean_aligns(aligns, experiment_path, save_columns=None, minimum_duration=0.
     return aligns
 
 
+def trim_non_speech(aligns, trim):
+    if not trim:
+        return aligns
+    aligns = aligns.copy()
+    aligns['start'] = aligns['start'] + trim
+    aligns['end'] = aligns['end'] - trim
+    return aligns[aligns['end'] > aligns['start']].reset_index(drop=True)
+
+
 def keep_only_samples_in_all_alignments(alignment_runs):
     common_samples = set.intersection(
         *(set(alignments.sample_id) for alignments in alignment_runs.values())
@@ -46,10 +55,12 @@ def load_or_create_alignments(experiment_path, aligner_name, params, indent=0, c
     
     if params.get('samples_to_ignore'):
         samples_to_ignore, filter_name = load_samples_to_filter(params.get('samples_to_ignore'), subset=params.get('subset', None))
+        amount_before = len(metadata)
         metadata = metadata[~metadata.sample_id.isin(samples_to_ignore)]
         experiment_path = experiment_path / f"filter-{filter_name}"
         save_pickle(metadata, experiment_path, "metadata")
-        log(f"Removed {len(samples_to_ignore)} samples from non-speech aligns based on {filter_name}", indent=indent + 2)
+        log(f"Removed {amount_before - len(metadata)} audios (whole samples, {len(samples_to_ignore)} listed) before alignment based on {filter_name}: "
+            f"{amount_before} -> {len(metadata)} samples", indent=indent + 2)
     
     ######## SPEECH SEGMENTS ########
     base_name = getattr(aligner_module, "get_name")(**params)
@@ -64,13 +75,18 @@ def load_or_create_alignments(experiment_path, aligner_name, params, indent=0, c
 
     ######## NON-SPEECH SEGMENTS ########
     if not re.search(r'(?:^full)', aligner_name):
-        without_speech_aligns_path = speech_aligns_path.parent / f"{speech_aligns_path.name}-non_speech"
+        non_speech_min_duration = params.get('non_speech_min_duration', 0.0)
+        non_speech_trim = params.get('non_speech_trim', 0.0)
+        non_speech_suffix = f"-minDur_{non_speech_min_duration}" if non_speech_min_duration else ""
+        non_speech_suffix += f"-trim_{non_speech_trim}" if non_speech_trim else ""
+        without_speech_aligns_path = speech_aligns_path.parent / f"{speech_aligns_path.name}{non_speech_suffix}-non_speech"
         without_speech_aligns = load_pickle(without_speech_aligns_path / "aligns.pkl", cache=cache)
         log(f"NON-SPEECH ALIGNMENTS {'[COMPUTED]' if without_speech_aligns is not None else ''}: {without_speech_aligns_path.name}", indent=indent)
         if without_speech_aligns is None:
             unaligned_metadata = metadata[~metadata.sample_id.isin(speech_alignments.sample_id)] if speech_alignments is not None else metadata
             without_speech_aligns = get_intervals_without_speech(speech_alignments, unaligned_metadata)
-            without_speech_aligns = clean_aligns(without_speech_aligns, without_speech_aligns_path, minimum_duration=0.5)
+            without_speech_aligns = trim_non_speech(without_speech_aligns, non_speech_trim)
+            without_speech_aligns = clean_aligns(without_speech_aligns, without_speech_aligns_path, minimum_duration=non_speech_min_duration)
         log(f"✓ Result: {without_speech_aligns.sample_id.nunique()} samples", indent=indent+2)
         alignment_runs[without_speech_aligns_path] = without_speech_aligns
        
@@ -83,7 +99,7 @@ def load_or_create_alignments(experiment_path, aligner_name, params, indent=0, c
                 raise ModuleNotFoundError(f"Module {aligner_module_path} error: {exc}") from exc
             postprocess_cfg["params"]['postprocess'] = True
             postprocess_name = getattr(aligner_module, "get_name")(**postprocess_cfg["params"])
-            postprocess_without_speech_aligns_path = experiment_path / f"{speech_aligns_path.name}-postprocess-{postprocess_name}-non_speech"
+            postprocess_without_speech_aligns_path = experiment_path / f"{speech_aligns_path.name}-postprocess-{postprocess_name}{non_speech_suffix}-non_speech"
             postprocess_without_speech_aligns = load_pickle(postprocess_without_speech_aligns_path / "aligns.pkl", cache=cache)
             log(f"ALIGNMENTS WITH POSTPROCESS {'[COMPUTED]' if postprocess_without_speech_aligns is not None else ''}: {postprocess_name.lower()}", indent=indent)
             if postprocess_without_speech_aligns is None:
@@ -93,7 +109,8 @@ def load_or_create_alignments(experiment_path, aligner_name, params, indent=0, c
                 speech_alignments = pd.concat([speech_alignments, postprocess_speech_aligns])
                 
                 postprocess_without_speech_aligns = get_intervals_without_speech(speech_alignments)
-                postprocess_without_speech_aligns = clean_aligns(postprocess_without_speech_aligns, postprocess_without_speech_aligns_path, minimum_duration=0.5)
+                postprocess_without_speech_aligns = trim_non_speech(postprocess_without_speech_aligns, non_speech_trim)
+                postprocess_without_speech_aligns = clean_aligns(postprocess_without_speech_aligns, postprocess_without_speech_aligns_path, minimum_duration=non_speech_min_duration)
             
             log(f"✓ Result: {postprocess_without_speech_aligns.sample_id.nunique()} samples", indent=indent+2)
             del alignment_runs[without_speech_aligns_path]
@@ -101,7 +118,7 @@ def load_or_create_alignments(experiment_path, aligner_name, params, indent=0, c
     
     ####### CLIP ALIGNMENTS #######
     if params.get('clip'):
-        name = clip.get_name(params['clip'])
+        name = clip.get_name(**params['clip'])
         align_paths = list(alignment_runs.keys())
         for align_path in align_paths:
             clip_aligns_path = align_path / name

@@ -5,6 +5,7 @@ This repository introduces a toolkit for uncovering spurious correlations betwee
 ## Index
 
 - [Overview](#overview)
+- [What's new](#whats-new)
 - [Installation](#installation)
 - [How to run](#how-to-run)
 - [What this repo includes](#what-this-repo-includes)
@@ -17,10 +18,12 @@ This repository introduces a toolkit for uncovering spurious correlations betwee
   - [Config structure](#config-structure)
   - [Global controls](#global-controls)
   - [Dataset reader](#dataset-reader)
+  - [Enhancement](#enhancement)
   - [VAD / manual alignment / full-audio mode](#vad--manual-alignment--full-audio-mode)
   - [Split strategy](#split-strategy)
   - [Feature extraction](#feature-extraction)
   - [Modeling](#modeling)
+    - [Padding-invariant model](#padding-invariant-model)
   - [Metrics](#metrics)
 - [Notebooks](#notebooks)
   - [VAD Decision](#vad-decision)
@@ -34,6 +37,18 @@ Spurious correlations appear in speech corpora when recording conditions (e.g., 
 When these correlations are present in both train and test data, system performance can be overestimated, especially in high-stakes contexts.
 
 The toolkit performs a diagnostic test by predicting the target class using only the **non-speech** regions of each recording. Better-than-chance performance indicates that target-relevant information leaks through non-speech artifacts.
+
+## What's new
+
+Version 2.0.0 adds:
+
+- **A padding-invariant model** (`masked_batch_norm`, `masked_mean_pooling`): in version 1.0.0, the zero-padding of variable-length sequences could let the classifier use the duration of each recording instead of its acoustics. See [Padding-invariant model](#padding-invariant-model).
+- **A length-only control** (`length_only`) to measure how much duration alone predicts the class.
+- **A configurable enhancement stage** ([Enhancement](#enhancement)): strictly linear or EBU R128 loudness normalization, combined with DeepFilterNet, noisereduce, or no denoiser.
+- More control over non-speech intervals and clipping, several models per config, regression targets, extra stratification columns, and reproducible per-fold seeds.
+- Many fixes in the VAD backends, clipping, resampling, and early stopping.
+
+The config format and some defaults changed. See [CHANGELOG.md](CHANGELOG.md) for the full list of changes and how to migrate configs from version 1.0.0.
 
 ## Installation
 
@@ -77,6 +92,8 @@ bash run.sh
 - `src/pipeline.py`: main script.
 - `src/dataset_readers/`: dataset-specific loaders.
   - `adresso.py`, `spanishad.py`
+- `src/enhancement/`: enhanced subsets (loudness normalization + denoiser).
+  - `enhancement_engine.py`, `loudness_normalization.py`, `denoisers/deepfilternet.py`, `denoisers/noisereduce.py`
 - `src/speech_alignments/`: VAD/alignment methods.
   - `silero.py`, `whisper.py`, `pyannote.py`, `speechbrain.py`, `torchvad.py`
   - plus utilities and post-processing.
@@ -99,7 +116,7 @@ The method consists of the following steps:
 
 1. **Non-speech extraction**: get non-speech regions from VAD or manual annotations.
 2. **Feature extraction**: extract acoustic features from each defined segment. 
-3. **Concatenation + chunking**: build fixed-length chunks so the model does not directly use global duration/timing.
+3. **Concatenation + chunking**: build fixed-length chunks so the model does not directly use global duration/timing. Without chunking, use the [padding-invariant model](#padding-invariant-model).
 4. **Training/inference**: train a classifier on chunk-level samples; during inference, average chunk scores per waveform.
 5. **Decision**: if non-speech classification is above chance, likely indicates the presence of spurious correlations between the recording conditions and the sample class.
 
@@ -136,11 +153,12 @@ This section describes the sections in the YAML configs. This config allow to co
 When starting with new experiments, first you have to define a config file. It is divided in:
 
 - [Global controls](#global-controls): defines the experiment-level settings.
-- [Dataset reader](#dataset-reader): prepares metadata and audio paths for the experiments. In this part, you define or extend the dataset reader for the corpus you want to use, and you can optionally enable a speech-enhanced version of the audio.
+- [Dataset reader](#dataset-reader): prepares metadata and audio paths for the experiments. In this part, you define or extend the dataset reader for the corpus you want to use.
+- [Enhancement](#enhancement): optionally builds enhanced versions of the reader's subsets, one per combination of loudness normalization and denoiser.
 - [VAD / manual alignment / full-audio mode](#vad--manual-alignment--full-audio-mode): defines which alignment strategy is used. You can optionally include clipping functionality.
 - [Split strategy](#split-strategy): defines how aligned samples are split for training, validation, and test.
 - [Feature extraction](#feature-extraction): defines one or multiple feature extractors, applied to each previously selected aligner output.
-- [Modeling](#modeling): defines the model architecture and training configuration for the pipeline.
+- [Modeling](#modeling): defines one or more model architectures and their training configuration.
 - [Metrics](#metrics): define how model performance is summarized and how optional bootstrapping is configured.
 
 
@@ -157,7 +175,7 @@ Choose which alignment-derived segments are used, if non-speech or speech-only:
 ```yaml
 keep_segments_that_contain: [non_speech|speech]
 ```
-Leave it unset to use both speech and non-speech samples. If the pipeline will use the full audio, this condition will be ignore.
+Leave it unset to use both speech and non-speech samples. If the pipeline will use the full audio, this condition is ignored.
 
 ### Dataset reader
 
@@ -167,7 +185,6 @@ This section selects the dataset loader and passes the dataset-specific paths an
 dataset:
   name: dataset_name
   <dataset-specific parameters>
-  apply_enhance: true
 ```
 
 Dataset readers are implemented in `src/dataset_readers/`. Each reader must define a `read_dataset(output_path, params)` function, save a `metadata.pkl` file inside each generated subset directory, and return the list of subset names that will be used by the rest of the pipeline.
@@ -182,7 +199,6 @@ At minimum, the saved metadata must contain these columns:
 A minimal reader looks like this:
 
 ```python
-from src.dataset_readers.enhancer import generate_enhanced_audios, generate_enhanced_metadata
 from pathlib import Path
 from src.utils import save_pickle
 
@@ -191,10 +207,6 @@ def read_dataset(output_path, params):
   assert {'file', 'sample_id', 'subject', 'condition'}.issubset(metadata.columns)  
   list_to_return = ['original']
   save_pickle(metadata, output_path / 'subset-original', 'metadata')
-
-  if params.get('apply_enhance'):
-    generate_enhanced_audios(output_path, metadata.file.unique())
-    list_to_return.extend(generate_enhanced_metadata(output_path, list_to_return))
 
   if params.get('manual_aligns_path'):
     aligns = prepare_manual_alignments(params['manual_aligns_path'])
@@ -205,17 +217,38 @@ def read_dataset(output_path, params):
   return list_to_return
 ```
 
-In practice, the reader is the right place to organize file paths, filter samples, prepare manual alignments, and define alternative subsets such as original, challenge, or enhanced versions of the same corpus.
-
-
-#### Speech enhancement
-
-If `apply_enhance: true` is set, the pipeline generates enhanced audio versions with loudness normalization followed by DeepFilterNet, as implemented in `src/dataset_readers/enhancer.py`.
+In practice, the reader is the right place to organize file paths, filter samples, prepare manual alignments, and define alternative subsets such as original or challenge versions of the same corpus. Enhanced versions are not built by the reader but by the [Enhancement](#enhancement) section.
 
 
 #### Resampling
 
-Before alignment and feature extraction, each subset is resampled in `src/dataset_readers/preprocessing.py`: if multiple sample rates are found, audio is first adjusted to the minimum rate present in the subset and then converted to `16000` Hz. This step is applied automatically to all generated subsets.
+Before alignment and feature extraction, each subset is resampled in `src/dataset_readers/preprocessing.py`: if multiple sample rates are found, audio is first band-limited to the minimum rate present in the subset and then converted to `16000` Hz (lossless `.wav`). This step is applied automatically to all generated subsets.
+
+### Enhancement
+
+This optional section builds enhanced versions of the subsets returned by the dataset reader. Each entry is one combination of loudness normalization and denoiser, applied to every subset listed in `apply_to`:
+
+```yaml
+enhancements:
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: deepfilternet
+  - apply_to: [original]
+    normalization: strict_linear
+    denoiser:
+      name: noisereduce
+      params:
+        stationary: true
+  - apply_to: [original]
+    normalization: strict_linear
+```
+
+- `normalization` (`src/enhancement/loudness_normalization.py`): `ffmpeg_normalize` (EBU R128, falls back to a time-varying gain when the audio does not fit its targets) or `strict_linear` (a single gain per audio).
+- `denoiser` (`src/enhancement/denoisers/`): `deepfilternet` (optional `atten_lim_db`) or `noisereduce` (`stationary: true` or `false`, plus the params of `noisereduce.reduce_noise`; with `stationary: true`, `noise_aligns` can point to a pickle of speech intervals so the noise statistics come only from non-speech). Without `denoiser`, the subset only has the loudness normalization.
+- `n_jobs` (optional, default 8): ffmpeg threads for the normalization.
+
+The example builds the subsets `enhancedlinear-original`, `enhancedlinearnrstat-original`, and `normalizedlinear-original`. New denoisers are added as modules in `src/enhancement/denoisers/` (see `src/enhancement/enhancement_engine.py`).
 
 
 ### VAD / manual alignment / full-audio mode
@@ -236,7 +269,21 @@ aligners:
 
 If your configuration contains only aligners and does not include feature extraction or model settings, the pipeline will finish after generating and saving the alignment files.
 
-You can also enable an optional clipping step to normalize segment duration, either using a target mean duration or a fixed number of seconds.
+You can also enable an optional clipping step inside the aligner `params` to normalize the total duration kept per sample:
+
+```yaml
+- name: silero
+  params:
+    threshold: 0.2
+    clip:
+      type: fixed          # fixed | mean | median | quantile | min
+      value: 10
+      keep_from: random    # start | random
+      seed: 0
+      drop_shorter: true
+```
+
+Samples shorter than the threshold are kept whole unless `drop_shorter: true`.
 
 
 #### Full-audio
@@ -302,9 +349,12 @@ For automatic VAD, the aligner name depends on the backend you choose.
     compress_ratio_threshold: 2.4
 ```
 
-For all automatic VAD detectors, you can define an `audio_path` so alignment is estimated from an alternative audio source (for example, enhanced audio) while features are still extracted from another source (for example, original audio), and this setup works as long as durations are consistent and filenames can be matched even if extensions differ.
+For all automatic VAD detectors, you can define an `audio_path` so alignment is estimated from an alternative audio source (for example, enhanced audio) while features are still extracted from another source (for example, original audio), and this setup works as long as durations are consistent and filenames can be matched even if extensions differ. Use `audio_name` to name that source in the alignment folder.
 
-All automatic systems first produce speech intervals, and then the pipeline computes non-speech intervals as the complement over each recording timeline, which guarantees that speech and non-speech partitions are coherent by construction; in addition, non-speech segments shorter than `0.5` seconds are removed to reduce unstable micro-segments.
+All automatic systems first produce speech intervals, and then the pipeline computes non-speech intervals as the complement over each recording timeline, which guarantees that speech and non-speech partitions are coherent by construction. Two optional aligner params control the resulting non-speech:
+
+- `non_speech_trim`: seconds removed from both ends of every non-speech interval, next to speech.
+- `non_speech_min_duration` (default `0`): shorter non-speech intervals are removed, after the trim.
 
 Another option is post-processing, where a second VAD model is run only over first-pass non-speech intervals to catch residual speech leakage, and this allows combinations such as SpeechBrain in the first stage and Silero in the second stage. In practice, this is useful when the first detector is intentionally permissive and you want a second pass that is more conservative before accepting the final non-speech segments.
 
@@ -324,13 +374,14 @@ Splits are computed separately for each alignment output, so only samples that a
 
 The split procedure uses stratified k-fold partitioning over the values defined by `group_column`, which is typically the speaker identifier, so train, validation, and test sets remain speaker-independent while preserving the class distribution given by `condition`.
 
-You must define the number of folds, the number of repetitions, and the grouping column used to prevent leakage across partitions.
+You must define the number of folds, the number of repetitions, and the grouping column used to prevent leakage across partitions. Optionally, `stratify_columns` adds metadata columns to the stratification (always together with `condition`), for example the recording room.
 
 ```yaml
 splits:
   folds_amount: 8
   repetitions: 10
   group_column: subject
+  # stratify_columns: [room]
 ```
 
 ### Feature extraction
@@ -352,7 +403,11 @@ features:
 
 Features are extracted from the intervals produced by the selected aligner. The pipeline reads the waveform, cuts each aligned segment, and computes the representation only on that segment, which avoids using acoustic context outside the selected interval.
 
-At the feature stage, you can also define segment concatenation and fixed-size chunking.
+At the feature stage, you can also define segment concatenation and fixed-size chunking. Other options shared by all extractors:
+
+- `min_duration` (default `0.05`): aligned segments shorter than this (in seconds) are dropped before extraction.
+- `length_only`: control in which every frame is replaced by ones, so the model can only use the length of each sequence.
+- `ignore_c0` (MFCC only): drops the first coefficient (energy).
 
 - [Melspectrogram](https://docs.pytorch.org/audio/main/generated/torchaudio.transforms.Spectrogram.html)
 This extractor uses `torchaudio.transforms.Spectrogram`, and its parameters are passed directly from the config.
@@ -404,7 +459,7 @@ If `concatenate_segments` is enabled, the feature representations extracted from
 ```
 
 #### Chunking
-After feature extraction, and optionally after concatenation, you can apply a `segmenter` that divides each feature sequence into fixed-size windows with overlap. Each window is treated as an independent sample during training and evaluation.
+After feature extraction, and optionally after concatenation, you can apply a `segmenter` that divides each feature sequence into fixed-size windows with overlap (`size` and `overlap` in seconds). Each window is treated as an independent sample during training and evaluation.
 
 ```yaml
 - name: wav2vec
@@ -419,9 +474,9 @@ After feature extraction, and optionally after concatenation, you can apply a `s
 
 ### Modeling
 
-At the moment, each config defines a single model architecture. Because of that it is clearer to create one config per alignment condition and per feature type.
+Models are defined as a list under `models`, and every model is trained on every feature representation of the config. It is usually clearer to create one config per alignment condition and per feature type.
 
-The repository includes two model architectures.
+The repository includes two model architectures. Each fold is trained with a fixed seed, so runs are reproducible.
 
 The model and training parameters are:
 
@@ -434,6 +489,8 @@ The model and training parameters are:
 - `drop_last`: if `true`, the last incomplete training batch is discarded.
 - `device`: selects the execution device; if set to GPU, the pipeline uses CUDA when available.
 - `learning_rate`: learning rate used by the Adam optimizer.
+- `normalize`: if `true`, features are standardized with training-split statistics.
+- `predict_column` (default `condition`): metadata column to predict. Models whose name contains `Regression` are trained with MSE and evaluated with R²; `total_segment_duration`, `mean_segment_duration`, and `segment_count` are computed from the alignment.
 
 The options `wrap_last` and `drop_last` are mutually exclusive, and they only affect the training split.
 
@@ -443,15 +500,16 @@ The options `wrap_last` and `drop_last` are mutually exclusive, and they only af
 `Wav2Vec2Classifier` is designed for Wav2Vec-based embeddings, where the feature dimension depends on the number of hidden layers used by the selected model.
 
 ```yaml
-  name: Wav2Vec2Classifier
-  n_jobs: 2
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  num_layers: 25
-  projection_dim: 64
+models:
+  - name: Wav2Vec2Classifier
+    n_jobs: 2
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    num_layers: 25
+    projection_dim: 64
 ```
 
 The value of `num_layers` must match the Wav2Vec model used during feature extraction. The parameter `projection_dim` controls the hidden size of the projection layer before the final classifier, and `without_hidden: true` can be used to remove that projection stage and classify directly from the pooled embedding.
@@ -461,45 +519,57 @@ The value of `num_layers` must match the Wav2Vec model used during feature extra
 `AcousticCNNClassifier` is intended for MFCC and spectrogram features, where each sample still preserves a temporal dimension.
 
 ```yaml
-model:
-  name: AcousticCNNClassifier
-  n_jobs: 2
-  group_column: subject
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  projection_dim: 128
+models:
+  - name: AcousticCNNClassifier
+    n_jobs: 2
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    projection_dim: 128
+    masked_batch_norm: true
+    masked_mean_pooling: true
 ```
 
 For this architecture, `projection_dim` controls the size of the dense representation after temporal pooling, and `channel_multiplier` can be used to change the number of convolutional channels with respect to the input feature dimension.
+
+#### Padding-invariant model
+
+Samples of different lengths are zero-padded up to the longest one in their batch. This happens whenever sequences are not cut into fixed-size chunks (for example, `concatenate_segments` without `segmenter`), and then the length of each sequence follows the amount of (non-)speech in its recording, which can differ between classes.
+
+Without masking, batch normalization includes the padded frames in its statistics, and mean pooling averages them with the rest. The prediction then depends on how much padding a sample received, so the model can separate the classes by duration instead of by recording conditions.
+
+- `masked_batch_norm: true`: batch normalization statistics are computed only over valid frames during training.
+- `masked_mean_pooling: true`: each sample is averaged only over its own frames.
+
+Enable both (they default to `false`): masked pooling makes the predictions independent of padding, and masked batch normalization keeps padding out of the statistics learned in training. Masking removes the information carried by the padding, not the duration itself; use the `length_only` control to measure how much duration alone predicts the class.
 
 #### Early stopping
 
 Early stopping can be enabled inside the model configuration. In that case, the model is first trained using train/validation folds to select the best epoch according to validation `loss` or validation `auc`, and then it is retrained on the combined train+validation data using that selected number of epochs.
 
 ```yaml
-model:
-  name: AcousticCNNClassifier
-  n_jobs: 2
-  group_column: subject
-  shuffle: true
-  wrap_last: true
-  batch_size: 32
-  epochs: 80
-  dropout: 0.3
-  projection_dim: 128
-  early_stopping: 
-    patience: 10
-    metric: loss
+models:
+  - name: AcousticCNNClassifier
+    n_jobs: 2
+    shuffle: true
+    wrap_last: true
+    batch_size: 32
+    epochs: 80
+    dropout: 0.3
+    projection_dim: 128
+    early_stopping:
+      patience: 10
+      metric: loss
+      min_epochs: 5
 ```
 
 Available early-stopping parameters are `metric`, `min_epochs`, and `patience`.
 
 - `metric`: validation criterion used to decide when training stops; it can be `loss` or `auc`.
 - `min_epochs`: minimum number of epochs to run before early stopping is allowed.
-- `patience`: number of non-improving epochs tolerated before stopping.
+- `patience`: number of non-improving epochs tolerated before stopping. If unset, training stops at the first epoch that does not improve.
 
 If early stopping is not enabled, the model is trained for the full number of epochs defined in `epochs`.
 
@@ -511,16 +581,17 @@ The reported metrics are:
 - `auc`: ROC AUC computed from grouped probabilities.
 - `acc`: grouped classification accuracy.
 - `random_acc`: majority-class baseline accuracy for the same grouped labels.
+- `r2`: coefficient of determination, instead of the three above, for regression models.
 
 Optional bootstrapping can be enabled inside the model section to estimate metric variability.
 
 ```yaml
-model:
-  name: AcousticCNNClassifier
-  
-  bootstrapping:
-    n_bootstraps: 1000
-    stratify: true
+models:
+  - name: AcousticCNNClassifier
+    ...
+    bootstrapping:
+      n_bootstraps: 1000
+      stratify: true
 ```
 
 Bootstrapping is computed per repetition using grouped predictions. Set `stratify: true` to preserve class balance during bootstrap resampling.
